@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+.venv/
+env/
+results/
+*.log
+*.tmp
+*.pt
+!artifacts/offline_head_prior.pt

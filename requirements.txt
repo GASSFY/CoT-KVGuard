@@ -1,0 +1,12 @@
+numpy>=1.26,<3
+torch>=2.7,<3
+transformers>=4.51,<5
+datasets>=3,<5
+huggingface-hub>=0.30,<2
+pyarrow>=18
+sentencepiece>=0.2
+safetensors>=0.5
+accelerate>=1.5
+regex>=2024.11
+sympy>=1.13
+antlr4-python3-runtime==4.11
