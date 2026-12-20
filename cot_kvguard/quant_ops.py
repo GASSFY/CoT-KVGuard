@@ -12,6 +12,63 @@ from math import floor
 import torch
 
 
+def pack_affine_last_dim(
+    x: torch.Tensor, n_bits: int, group_size: int = 32
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, tuple[int, ...]]:
+    """Pack an asymmetric affine quantization along the last dimension.
+
+    This is the loss-audited storage primitive for the first systems pass.  It
+    stores integer codes plus FP32 ``min``/``scale`` metadata; no attention
+    kernel uses it yet.  Keeping this reference implementation separate from
+    the eventual CUDA kernel makes numerical regressions easy to detect.
+    """
+    if n_bits not in (2, 4, 8):
+        raise ValueError("n_bits must be 2, 4, or 8")
+    shape = tuple(x.shape)
+    d = shape[-1]
+    groups = (d + group_size - 1) // group_size
+    flat = x.float().reshape(-1, d)
+    padded = torch.nn.functional.pad(flat, (0, groups * group_size - d), mode="replicate")
+    grouped = padded.reshape(-1, groups, group_size)
+    qmax = float((1 << n_bits) - 1)
+    mn = grouped.amin(dim=-1)
+    scale = torch.clamp((grouped.amax(dim=-1) - mn) / qmax, min=1e-6)
+    codes = torch.round((grouped - mn[..., None]) / scale[..., None]).clamp(0, qmax).to(torch.uint8)
+    if n_bits == 8:
+        packed = codes
+    else:
+        per_byte = 8 // n_bits
+        packed = codes.reshape(-1, groups, group_size // per_byte, per_byte)
+        shifts = (torch.arange(per_byte, device=x.device, dtype=torch.uint8) * n_bits)
+        packed = (packed << shifts).sum(dim=-1).to(torch.uint8)
+    return packed, mn.reshape(-1, groups), scale.reshape(-1, groups), shape
+
+
+def unpack_affine_last_dim(
+    packed: torch.Tensor,
+    mn: torch.Tensor,
+    scale: torch.Tensor,
+    shape: tuple[int, ...],
+    n_bits: int,
+    group_size: int = 32,
+    dtype: torch.dtype = torch.bfloat16,
+) -> torch.Tensor:
+    """Decode :func:`pack_affine_last_dim` without changing quantization math."""
+    if n_bits not in (2, 4, 8):
+        raise ValueError("n_bits must be 2, 4, or 8")
+    d = shape[-1]
+    groups = (d + group_size - 1) // group_size
+    if n_bits == 8:
+        codes = packed.reshape(-1, groups * group_size)
+    else:
+        per_byte = 8 // n_bits
+        shifts = torch.arange(per_byte, device=packed.device, dtype=torch.uint8) * n_bits
+        codes = ((packed[..., None] >> shifts) & ((1 << n_bits) - 1)).reshape(-1, groups * group_size)
+    deq = codes.float() * scale.reshape(-1, groups).repeat_interleave(group_size, dim=-1)
+    deq = deq + mn.reshape(-1, groups).repeat_interleave(group_size, dim=-1)
+    return deq[..., :d].reshape(shape).to(dtype)
+
+
 def allocate_tier_counts(
     num_channels: int,
     fp16_ratio: float = 0.03125,
@@ -37,6 +94,10 @@ def fake_quant_last_dim(x: torch.Tensor, n_bits: int, group_size: int = 32) -> t
     """Asymmetric min-max fake quantization along the last dimension."""
     if n_bits >= 16:
         return x
+    from .kernels.runtime import enabled
+    if enabled() and x.is_cuda and group_size in (16, 32, 64, 128) and x.shape[-1] % group_size == 0:
+        from .kernels.fused_quant import last_dim
+        return last_dim(x, n_bits, group_size)
     orig_shape = x.shape
     orig_dtype = x.dtype
     d = orig_shape[-1]

@@ -3,7 +3,7 @@
 This benchmark intentionally measures the reference SDPA path. It does not claim
 kernel speedups. Run it from the repository root, for example:
 
-python -m eval.efficiency.benchmark_fake_quant --context-lengths 2048 4096
+python -m bench.efficiency.benchmark_fake_quant --context-lengths 2048 4096
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from cot_kvguard.cot_kvguard import make_online_policy_fns
 from cot_kvguard.models import DEEPSEEK_R1_DISTILL_LLAMA_8B, get_adapter
+from cot_kvguard.offline_prior import load_prior_artifact
 from cot_kvguard.online_paged_quant import run_batched_paged_rollout
 from cot_kvguard.presets import sweet_271
 from cot_kvguard.probe_runner import compute_wo_channel_norms
@@ -43,9 +44,7 @@ def make_prompt(tokenizer, context_length: int) -> torch.Tensor:
 
 def load_prior() -> torch.Tensor:
     path = Path(__file__).resolve().parents[2] / "artifacts" / "offline_head_prior.pt"
-    prior = torch.load(path, map_location="cpu", weights_only=True)
-    if not isinstance(prior, torch.Tensor):
-        raise TypeError(f"Expected tensor prior at {path}")
+    prior, _ = load_prior_artifact(path)
     return prior
 
 

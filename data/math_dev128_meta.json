@@ -1,0 +1,163 @@
+{
+  "name": "MATH-Dev128",
+  "source": "EleutherAI/hendrycks_math",
+  "split": "train",
+  "master_seed": 0,
+  "model": "deepseek-ai/DeepSeek-R1-Distill-Llama-8B",
+  "n": 128,
+  "filter": {
+    "levels": [
+      3,
+      4,
+      5
+    ],
+    "drop_problem_asy": true,
+    "figure_cues": [
+      "shown below",
+      "in the figure",
+      "in the diagram",
+      "the figure",
+      "the diagram",
+      "as shown"
+    ],
+    "require_boxed_gold": true,
+    "dedupe_stripped_problem": true,
+    "geometry_level3": 0
+  },
+  "generation": {
+    "temperature": 0.6,
+    "top_p": 0.95,
+    "dtype": "bfloat16",
+    "max_new_tokens_initial": 4096,
+    "max_new_tokens": 8192,
+    "protocol_frozen": true,
+    "dev32_8192_gate": {
+      "n_correct": 27,
+      "pass_at_1": 0.84375,
+      "hit_budget_rate": 0.09375,
+      "trunc_no_ans_rate": 0.0625,
+      "valid_format_rate": 0.9375,
+      "mean_new_tokens": 3652.7,
+      "decision": "within 40-90 percent accuracy, truncation under 15 percent, format rate above 90 percent; freeze 8192 and run Dev128"
+    },
+    "dev32_4096_gate": {
+      "n_correct": 19,
+      "pass_at_1": 0.59375,
+      "hit_budget_rate": 0.40625,
+      "trunc_no_ans_rate": 0.3125,
+      "valid_format_rate": 0.6875,
+      "mean_new_tokens": 2982.0,
+      "decision": "hit_budget_rate above 0.15, rerun Dev32 at 8192; do not mix with the 4096 records"
+    }
+  },
+  "stats": {
+    "rows": 7500,
+    "eligible": 4956,
+    "drop_level": 1914,
+    "drop_figure": 555,
+    "drop_no_boxed": 4,
+    "drop_unallocated_cell": 71
+  },
+  "cells": {
+    "algebra/L3": {
+      "eligible": 382,
+      "dev32": 1,
+      "dev128": 4
+    },
+    "algebra/L4": {
+      "eligible": 387,
+      "dev32": 2,
+      "dev128": 8
+    },
+    "algebra/L5": {
+      "eligible": 410,
+      "dev32": 2,
+      "dev128": 8
+    },
+    "intermediate_algebra/L3": {
+      "eligible": 289,
+      "dev32": 1,
+      "dev128": 4
+    },
+    "intermediate_algebra/L4": {
+      "eligible": 332,
+      "dev32": 2,
+      "dev128": 8
+    },
+    "intermediate_algebra/L5": {
+      "eligible": 416,
+      "dev32": 2,
+      "dev128": 8
+    },
+    "number_theory/L3": {
+      "eligible": 191,
+      "dev32": 1,
+      "dev128": 4
+    },
+    "number_theory/L4": {
+      "eligible": 185,
+      "dev32": 2,
+      "dev128": 8
+    },
+    "number_theory/L5": {
+      "eligible": 311,
+      "dev32": 2,
+      "dev128": 8
+    },
+    "counting_and_probability/L3": {
+      "eligible": 146,
+      "dev32": 1,
+      "dev128": 4
+    },
+    "counting_and_probability/L4": {
+      "eligible": 152,
+      "dev32": 2,
+      "dev128": 8
+    },
+    "counting_and_probability/L5": {
+      "eligible": 257,
+      "dev32": 2,
+      "dev128": 8
+    },
+    "precalculus/L3": {
+      "eligible": 153,
+      "dev32": 1,
+      "dev128": 4
+    },
+    "precalculus/L4": {
+      "eligible": 161,
+      "dev32": 2,
+      "dev128": 8
+    },
+    "precalculus/L5": {
+      "eligible": 161,
+      "dev32": 1,
+      "dev128": 4
+    },
+    "geometry/L4": {
+      "eligible": 106,
+      "dev32": 2,
+      "dev128": 8
+    },
+    "geometry/L5": {
+      "eligible": 292,
+      "dev32": 2,
+      "dev128": 8
+    },
+    "prealgebra/L3": {
+      "eligible": 220,
+      "dev32": 1,
+      "dev128": 4
+    },
+    "prealgebra/L4": {
+      "eligible": 216,
+      "dev32": 2,
+      "dev128": 8
+    },
+    "prealgebra/L5": {
+      "eligible": 189,
+      "dev32": 1,
+      "dev128": 4
+    }
+  }
+}
