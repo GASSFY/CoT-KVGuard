@@ -368,6 +368,7 @@ def collect_bf16_reference_and_oracle_bank(
                         attn_probe_ref[l_idx] = {
                             "q_pos": q_pos_b[-tail_n:].cpu(),
                             "probs_kv": probs[:, -tail_n:, :].view(n_kv, n_groups, tail_n, t_len).mean(dim=1).cpu(),
+                            "attn_out": attn_out[:, -tail_n:, :].detach().cpu(),
                         }
 
                     q_sub_abs = q_sub.abs()
@@ -467,11 +468,15 @@ def evaluate_page_policy(
     *,
     post_page_hook: Callable[[DynamicCache, int, int, int, dict], None] | None = None,
     measure_attn_recall: bool = True,
+    return_token_series: bool = False,
 ) -> dict:
     """Evaluate a page-delayed KV quantization policy against the BF16 reference pack.
 
     `page_quant_fn(layer_idx, page_idx, k_page, v_page, ref_pack) -> (k_hat, v_hat)`
     is applied immediately AFTER each completed 128-token page runs its own attention.
+
+    Flip definition (fixed): Flip_t = 1[argmax P_exp,t != argmax P_BF16,t].
+    When `return_token_series=True`, also returns per-token distribution / decision / GT-support series.
     """
     device = next(model.parameters()).device
     input_ids = trace["input_ids"].to(device)
@@ -480,6 +485,7 @@ def evaluate_page_policy(
     page_size = ref_pack["page_size"]
     pred_start = ref_pack["pred_start"]
     pred_end = ref_pack["pred_end"]
+    prompt_len = int(ref_pack.get("prompt_len", trace.get("prompt_len", 0)))
     from cot_kvguard.online_paged_quant import PreallocPrefixCache, set_fast_attn_implementation
 
     set_fast_attn_implementation(model)
@@ -506,6 +512,11 @@ def evaluate_page_policy(
     kl_list = []
     flip_list = []
     nll_list = []
+    margin_exp_list = []
+    margin_ref_list = []
+    gt_lp_exp_list = []
+    gt_rank_exp_list = []
+    top1_exp_list = []
 
     ref_lp = ref_pack["ref_top_logprobs"]
     ref_idx = ref_pack["ref_top_indices"]
@@ -514,9 +525,10 @@ def evaluate_page_policy(
     eval_cursor = 0
     page_counter = 0
 
-    # Optional: measure long-range attention recall on the final span at probe layers
+    # Optional: measure long-range attention recall / attn-output MSE on probe layers
     attn_recalls = []
     attn_jsds = []
+    attn_out_mses = []
     probe_ref = ref_pack["oracle"]["attn_probe_ref"]
 
     for span_i, (start, end, should_flush) in enumerate(spans):
@@ -560,16 +572,25 @@ def evaluate_page_policy(
                     continue
                 rel_pos = (q_pos[in_span] - s_span).to(device)
                 q_sel = q_span[0, :, rel_pos, :].float()  # [H_q, M, D]
-                k_cache, _ = get_cache_kv(cache, l_idx)
+                k_cache, v_cache = get_cache_kv(cache, l_idx)
                 k_rep = k_cache[0, :, :e_span, :].repeat_interleave(n_groups, dim=0).float()
+                v_rep = v_cache[0, :, :e_span, :].repeat_interleave(n_groups, dim=0).float()
                 sc = torch.matmul(q_sel, k_rep.transpose(-1, -2)) * scale
                 kp_idx = torch.arange(e_span, device=device).view(1, 1, e_span)
                 qp_idx = q_pos[in_span].to(device).view(1, -1, 1)
                 sc.masked_fill_(kp_idx > qp_idx, float("-inf"))
-                pr_q = torch.softmax(sc, dim=-1).view(n_kv, n_groups, -1, e_span).mean(dim=1).cpu()
+                probs_full = torch.softmax(sc, dim=-1)
+                pr_q = probs_full.view(n_kv, n_groups, -1, e_span).mean(dim=1).cpu()
                 pr_ref = ref_info["probs_kv"][:, in_span, :e_span].float()
 
+                # Attention output MSE vs BF16 oracle (same probe queries)
+                if "attn_out" in ref_info:
+                    attn_out_exp = torch.matmul(probs_full, v_rep).cpu()  # [H_q, M, D]
+                    attn_out_ref = ref_info["attn_out"][:, in_span, :].float()
+                    attn_out_mses.append(float(torch.mean((attn_out_exp - attn_out_ref) ** 2).item()))
+
                 # Long-range region: key >= sink and distance > 512
+                # Definition: BF16 high-attention mass retention (NOT semantic retrieval accuracy)
                 lr_mask = (torch.arange(e_span).view(1, 1, e_span) >= sink) & (
                     (q_pos[in_span].view(1, -1, 1) - torch.arange(e_span).view(1, 1, e_span)) > 512
                 )
@@ -622,6 +643,22 @@ def evaluate_page_policy(
             kl_list.append(kl)
             flip_list.append(flips)
             nll_list.append(q_nll)
+
+            if return_token_series:
+                # Top-1 margins: p_(1) - p_(2)
+                top2_lp, _ = torch.topk(q_log_probs, k=2, dim=-1)
+                top2_p = top2_lp.exp()
+                margin_exp_list.append((top2_p[:, 0] - top2_p[:, 1]).cpu())
+                # Ref margin from stored top-64 logprobs (first two)
+                r_margin = (r_lp[:, 0].exp() - r_lp[:, 1].exp()).cpu()
+                margin_ref_list.append(r_margin)
+                gt_lp_exp = q_log_probs.gather(-1, targets.unsqueeze(-1)).squeeze(-1).cpu()
+                gt_lp_exp_list.append(gt_lp_exp)
+                gt_logit = local_logits.gather(-1, targets.unsqueeze(-1))
+                gt_rank = (local_logits > gt_logit).sum(dim=-1).to(torch.int32) + 1
+                gt_rank_exp_list.append(gt_rank.cpu())
+                top1_exp_list.append(q_top1)
+
             eval_cursor += m_len
 
         del out
@@ -646,8 +683,9 @@ def evaluate_page_policy(
     ref_nll_arr = ref_pack["ref_gold_nll"].numpy()
     cats = ref_pack["token_cats"]
 
-    # Absolute token positions in sequence
+    # Absolute token positions in sequence (= index of predicted GT token)
     abs_pos = np.arange(pred_start + 1, pred_end + 1)
+    rel_pos = abs_pos - prompt_len
 
     def _stats(mask: np.ndarray) -> dict:
         if not np.any(mask):
@@ -674,7 +712,7 @@ def evaluate_page_policy(
     # Especially critical: digits & reflection branches in the long-context regime (>=4096)!
     long_critical_mask = (abs_pos >= 4096) & ((cats == 1) | (cats == 3))
 
-    return {
+    out = {
         "overall": _stats(np.ones_like(kl_arr, dtype=bool)),
         "long_4k_plus": _stats(abs_pos >= 4096),
         "long_8k_plus": _stats(abs_pos >= 8192),
@@ -683,7 +721,93 @@ def evaluate_page_policy(
         "by_token_type": semantic_buckets,
         "long_range_attn_recall": float(np.mean(attn_recalls)) if attn_recalls else 1.0,
         "attn_jsd": float(np.mean(attn_jsds)) if attn_jsds else 0.0,
+        "attn_out_mse": float(np.mean(attn_out_mses)) if attn_out_mses else 0.0,
+        "long_range_attn_recall_definition": (
+            "BF16 high-attention mass retention on long-range keys "
+            "(key>=sink & dist>512, top-5% BF16 mass overlap); NOT semantic retrieval accuracy"
+        ),
     }
+
+    if return_token_series:
+        delta_nll = nll_arr - ref_nll_arr
+        margin_exp = torch.cat(margin_exp_list, dim=0).numpy()
+        margin_ref = torch.cat(margin_ref_list, dim=0).numpy()
+        gt_lp_exp = torch.cat(gt_lp_exp_list, dim=0).numpy()
+        gt_lp_ref = (-ref_nll_arr).astype(np.float64)
+        gt_rank_exp = torch.cat(gt_rank_exp_list, dim=0).numpy()
+        # Approximate BF16 GT rank via position in stored top-64 (1..64, else 65)
+        ref_top_idx = ref_pack["ref_top_indices"].numpy()
+        targets_np = input_ids[0, pred_start + 1 : pred_end + 1].cpu().numpy()
+        gt_rank_ref = np.full(len(targets_np), 65, dtype=np.int32)
+        for i, tok in enumerate(targets_np):
+            hits = np.where(ref_top_idx[i] == tok)[0]
+            if len(hits):
+                gt_rank_ref[i] = int(hits[0]) + 1
+        top1_exp = torch.cat(top1_exp_list, dim=0).numpy()
+        flip_bool = flip_arr.astype(bool)
+        first_flip = int(np.argmax(flip_bool)) if flip_bool.any() else -1
+        consec = 0
+        if first_flip >= 0:
+            j = first_flip
+            while j < len(flip_bool) and flip_bool[j]:
+                consec += 1
+                j += 1
+        cum_kl = np.cumsum(kl_arr)
+        win = 128
+        if len(kl_arr) >= win:
+            ker = np.ones(win, dtype=np.float64) / win
+            sliding = np.convolve(kl_arr, ker, mode="valid")
+            sliding_pad = np.concatenate([np.full(win - 1, np.nan), sliding])
+        else:
+            sliding_pad = np.full_like(kl_arr, np.nan, dtype=np.float64)
+
+        out["token_series"] = {
+            "abs_pos": abs_pos.astype(np.int32),
+            "rel_pos": rel_pos.astype(np.int32),
+            "token_cat": cats.astype(np.int16) if hasattr(cats, "astype") else np.asarray(cats, dtype=np.int16),
+            "kl": kl_arr.astype(np.float32),
+            "delta_nll": delta_nll.astype(np.float32),
+            "top1_flip": flip_arr.astype(np.float32),
+            "top1_margin_ref": margin_ref.astype(np.float32),
+            "top1_margin_exp": margin_exp.astype(np.float32),
+            "gt_token_logprob_ref": gt_lp_ref.astype(np.float32),
+            "gt_token_logprob_exp": gt_lp_exp.astype(np.float32),
+            "delta_gt_token_nll": (nll_arr - ref_nll_arr).astype(np.float32),
+            "gt_token_rank_ref": gt_rank_ref,
+            "gt_token_rank_exp": gt_rank_exp.astype(np.int32),
+            "top1_exp": top1_exp.astype(np.int32),
+            "top1_ref": ref_top1.numpy().astype(np.int32),
+            "cum_kl": cum_kl.astype(np.float32),
+            "sliding_mean_kl_128": sliding_pad.astype(np.float32),
+        }
+        out["series_summary"] = {
+            "first_top1_flip": first_flip,
+            "first_top1_flip_abs_pos": int(abs_pos[first_flip]) if first_flip >= 0 else -1,
+            "first_top1_flip_rel_pos": int(rel_pos[first_flip]) if first_flip >= 0 else -1,
+            "consecutive_flip_length": consec,
+            "top1_flip_rate": float(np.mean(flip_arr)),
+            "mean_kl": float(np.mean(kl_arr)),
+            "p95_kl": float(np.percentile(kl_arr, 95)),
+            "p99_kl": float(np.percentile(kl_arr, 99)),
+            "max_kl": float(np.max(kl_arr)),
+            "mean_delta_nll": float(np.mean(delta_nll)),
+            "mean_delta_gt_nll": float(np.mean(nll_arr - ref_nll_arr)),
+            "mean_gt_rank_exp": float(np.mean(gt_rank_exp)),
+            "mean_margin_exp": float(np.mean(margin_exp)),
+            "mean_margin_ref": float(np.mean(margin_ref)),
+            "flip_definition": "argmax(P_exp) != argmax(P_BF16)",
+            "prompt_len": prompt_len,
+            "n_eval_tokens": int(len(kl_arr)),
+        }
+        # Peak locators for stage-B attention
+        peak_kl = int(np.argmax(kl_arr))
+        peak_dnll = int(np.argmax(delta_nll))
+        out["series_summary"]["peak_kl_idx"] = peak_kl
+        out["series_summary"]["peak_kl_abs_pos"] = int(abs_pos[peak_kl])
+        out["series_summary"]["peak_delta_nll_idx"] = peak_dnll
+        out["series_summary"]["peak_delta_nll_abs_pos"] = int(abs_pos[peak_dnll])
+
+    return out
 
 
 def aggregate_policy_results(per_trace_results: list[dict]) -> dict:
@@ -716,6 +840,9 @@ def aggregate_policy_results(per_trace_results: list[dict]) -> dict:
         },
         "long_range_attn_recall": round(float(np.mean([r["long_range_attn_recall"] for r in per_trace_results])), 4),
         "attn_jsd": round(float(np.mean([r["attn_jsd"] for r in per_trace_results])), 5),
+        "attn_out_mse": round(
+            float(np.mean([r.get("attn_out_mse", 0.0) for r in per_trace_results])), 8
+        ),
     }
 
 

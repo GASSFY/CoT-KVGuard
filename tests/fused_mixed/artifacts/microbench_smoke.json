@@ -1,0 +1,55 @@
+[
+  {
+    "tokens": 256,
+    "batch": 1,
+    "device": "cpu",
+    "ncu": "not_collected",
+    "nsys": "not_collected",
+    "storage": {
+      "k_payload": 22272,
+      "k_scale": 8192,
+      "k_zero": 8192,
+      "v_payload": 20480,
+      "v_scale": 8192,
+      "v_zero": 8192,
+      "descriptor": 32,
+      "padding": 0,
+      "permutation_once": 8240,
+      "n_k_elements": 65536,
+      "n_v_elements": 65536,
+      "n_pages": 2,
+      "k_total": 38656,
+      "v_total": 36864,
+      "total": 83792,
+      "k_effective_bits": 4.71875,
+      "v_effective_bits": 4.5,
+      "kv_effective_bits": 4.609375
+    },
+    "S0": {
+      "median_ms": 0.02975575625896454,
+      "p50_ms": 0.02977624535560608,
+      "p95_ms": 0.05315616726875305,
+      "n": 50
+    },
+    "S1": {
+      "median_ms": 1.8385052680969238,
+      "p50_ms": 1.8393583595752716,
+      "p95_ms": 1.8967203795909882,
+      "n": 50
+    },
+    "S2a": {
+      "median_ms": 1.9668657332658768,
+      "p50_ms": 1.9682981073856354,
+      "p95_ms": 2.050444483757019,
+      "n": 50
+    },
+    "S2b": {
+      "median_ms": 2.0491257309913635,
+      "p50_ms": 2.049379050731659,
+      "p95_ms": 2.150692045688629,
+      "n": 50
+    },
+    "s2b_faster_than_s0": false,
+    "claim": "no Attention Latency Acceleration vs S0; fused benefit vs S1 only if S2b < S1"
+  }
+]

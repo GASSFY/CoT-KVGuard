@@ -1,0 +1,20 @@
+{
+  "audit": {
+    "gqa_abs_first": "pass",
+    "padding_exclusion": "pass",
+    "token_equal_weight": "pass",
+    "no_extra_sampling": "pass"
+  },
+  "k_range_shift_synthetic": {
+    "prompt_pages": 4,
+    "decode_pages": 4,
+    "mae": 0.7836841344833374,
+    "max_abs": 2.2656002044677734,
+    "corr": -0.004884801339358091,
+    "prompt_mean": 5.193561553955078,
+    "decode_mean": 5.961025238037109,
+    "prompt_p50": 5.189289093017578,
+    "decode_p50": 5.953643798828125,
+    "note": "Synthetic smoke for pipeline wiring. Model-level R_prompt/R_decode are appended by run_quality_suite when online rollout runs."
+  }
+}

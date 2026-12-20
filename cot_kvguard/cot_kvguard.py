@@ -61,6 +61,7 @@ class CoTKVGuardConfig:
     k_target_bits: float = 2.92      # target nominal data bits for K
     v_int4_tiles: int = 4            # out of 16 [32x32] tiles per 128x128 page -> 2.0 + 0.125 * v_int4_tiles bits
     k_int8_frac: float = 0.02        # top 2% channels globally get INT8 (when using INT8/4/2)
+    normalize_channels: bool | float = True
     staging_pages: int = 8           # 8 pages = 1024 tokens for VP-4 staging buffer
     group_size: int = 32
     compute_cost_tier: int = 1       # 0=zero-online, 1=tiny-1shot, 2=per-step-light, 3=staging-repack, 4=oracle
@@ -94,6 +95,7 @@ def build_k_level_map(
     k_int8_frac: float = 0.02,
     offline_head_prior: torch.Tensor | None = None,  # [L, H_kv]
     online_head_mass: torch.Tensor | None = None,    # [L, H_kv]
+    normalize_channels: bool | float = True,
 ) -> np.ndarray:
     """Construct `[L, H_kv, D]` integer level map:
     0 -> INT2, 1 -> INT4, 2 -> INT8, 3 -> BF16.
@@ -149,8 +151,13 @@ def build_k_level_map(
     hm_norm = hm / (hm.mean() + 1e-8)
     # Smooth floor (0.30) preserves extreme RoPE outlier channels even on local induction heads
     head_weight = (0.30 + 0.70 * hm_norm.clamp(min=0.0).sqrt()).unsqueeze(-1)  # [L, H_kv, 1]
-    ch_norm = ch_sens / (ch_sens.mean(dim=-1, keepdim=True) + 1e-8)
-    global_score = (head_weight * ch_norm).reshape(-1).numpy()
+    scale = ch_sens.mean(dim=-1, keepdim=True) + 1e-8
+    if normalize_channels == 0.5:
+        scale = scale.sqrt()
+    elif normalize_channels not in (False, True):
+        raise ValueError("Expected normalization exponent 0, 0.5 or 1")
+    ch_norm = ch_sens / scale
+    global_score = (head_weight * (ch_norm if normalize_channels else ch_sens)).reshape(-1).numpy()
 
     total_c = n_l * n_h * d
     if use_fp16_top_tier:
@@ -173,7 +180,7 @@ def build_k_level_map(
     return levels.reshape(n_l, n_h, d)
 
 
-_LVL_GPU_CACHE: dict[tuple[int, int], tuple[torch.Tensor | None, torch.Tensor | None, torch.Tensor | None]] = {}
+_LVL_GPU_CACHE: dict[tuple[bytes, str], tuple[torch.Tensor | None, torch.Tensor | None, torch.Tensor | None]] = {}
 
 
 def quantize_k_by_level_map(
@@ -182,8 +189,11 @@ def quantize_k_by_level_map(
     group_size: int = 32,
 ) -> torch.Tensor:
     """Zero-sync vectorized time-grouped K fake-quantization for codes {0:INT2, 1:INT4, 2:INT8, 3:BF16}."""
-    base_obj = lvl_hd.base if getattr(lvl_hd, "base", None) is not None else lvl_hd
-    key = (id(base_obj), int(lvl_hd.ctypes.data), k_slice.device.index or 0)
+    from .kernels.runtime import enabled
+    if enabled() and k_slice.is_cuda and group_size == 32 and k_slice.shape[-2] % 32 == 0 and k_slice.shape[-1] % 32 == 0:
+        from .kernels.fused_quant import key_by_level
+        return key_by_level(k_slice, lvl_hd)
+    key = (lvl_hd.tobytes(), str(k_slice.device))
     cached = _LVL_GPU_CACHE.get(key)
     if cached is None:
         dev = k_slice.device
@@ -207,7 +217,7 @@ def quantize_k_by_level_map(
     return out
 
 
-_WO_GPU_CACHE: dict[tuple[int, int, int], tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
+_WO_GPU_CACHE: dict[tuple[int, int, int], tuple[torch.Tensor, ...]] = {}
 
 
 def quantize_v_tile32(
@@ -242,9 +252,10 @@ def quantize_v_tile32(
         wo_vec = wo_norms_l.to(device).contiguous()
         if len(_WO_GPU_CACHE) > 512:
             _WO_GPU_CACHE.clear()
-        _WO_GPU_CACHE[wkey] = (idx_exp, inv_exp, wb, wo_vec)
+        # Keep source storage alive so later models cannot reuse cached pointer keys.
+        _WO_GPU_CACHE[wkey] = (idx_exp, inv_exp, wb, wo_vec, wo_norms_l, wo_perm_l)
         wcached = _WO_GPU_CACHE[wkey]
-    idx_exp, inv_exp, wb, wo_vec = wcached
+    idx_exp, inv_exp, wb, wo_vec = wcached[:4]
     v_sorted = torch.gather(v_slice, -1, idx_exp)  # [1, H_kv, 128, 128]
 
     if n_int4_tiles >= 16:
@@ -253,8 +264,11 @@ def quantize_v_tile32(
 
     # Quantize all 16 tiles at INT2 and INT4 along the 32-channel block axis (exact 32-group!)
     tiles = v_sorted.view(h_kv, 4, 32, 4, 32)  # [H_kv, G_tok=4, 32, B_ch=4, 32]
-    q2_tiles = fake_quant_last_dim(tiles, 2, 32)
-    q4_tiles = fake_quant_last_dim(tiles, 4, 32)
+    from .kernels.runtime import enabled
+    fused_selection = enabled() and v_slice.is_cuda and vp_mode != "wo_channel" and v_slice.stride(-1) == 1
+    if not fused_selection:
+        q2_tiles = fake_quant_last_dim(tiles, 2, 32)
+        q4_tiles = fake_quant_last_dim(tiles, 4, 32)
 
     if vp_mode == "wo_channel":
         # Pure static W_O channel allocation without token-group differentiation!
@@ -297,6 +311,13 @@ def quantize_v_tile32(
     flat_score = tile_score.view(h_kv, 16)
     _, top_idx = torch.topk(flat_score, k=n_int4_tiles, dim=-1)
     flat_mask = torch.zeros((h_kv, 16), dtype=torch.bool, device=device).scatter_(-1, top_idx, True)
+    from .integer_cache import capture_v
+    capture = capture_v.get()
+    if capture is not None:
+        capture.append((v_sorted, flat_mask))
+    if fused_selection:
+        from .kernels.fused_quant import value_selected
+        return value_selected(v_slice, idx_exp[0, :, 0, :].contiguous(), flat_mask)
     tile_mask = flat_mask.view(h_kv, 4, 1, 4, 1)
 
     out_tiles = torch.where(tile_mask, q4_tiles, q2_tiles)
@@ -378,8 +399,13 @@ def make_probe_policy_fns(
     cfg: CoTKVGuardConfig,
     wo_norms: torch.Tensor,
     offline_head_prior: torch.Tensor | None = None,
+    frozen_maps: dict[str, dict] | None = None,
 ):
-    """Build `(page_quant_fn, post_page_hook, sample_map_builder)` for `src.probe_runner.evaluate_page_policy`."""
+    """Build `(page_quant_fn, post_page_hook, sample_map_builder)` for `src.probe_runner.evaluate_page_policy`.
+
+    If `frozen_maps` is provided as `{trace_id: {p_cal, prompt_map, cal_map, periodic_maps}}`,
+    maps are injected and never rebuilt from oracle Q stats (case-study fairness).
+    """
     from cot_kvguard.probe_runner import get_cache_kv
 
     wo_perm, wo_invperm, wo_block_w = precompute_wo_sorted_blocks(wo_norms)
@@ -389,6 +415,10 @@ def make_probe_policy_fns(
         tid = ref_pack["trace_id"]
         if tid in state:
             return state[tid]
+        if frozen_maps is not None and tid in frozen_maps:
+            info = frozen_maps[tid]
+            state[tid] = info
+            return info
         ora = ref_pack["oracle"]
         n_pages = max(1, ref_pack["n_full_pages"])
         sink = ref_pack["sink"]
@@ -417,7 +447,7 @@ def make_probe_policy_fns(
             kh_mode=init_kh,
             target_k_bits=cfg.k_target_bits,
             use_fp16_top_tier=use_fp16,
-            k_int8_frac=cfg.k_int8_frac,
+            k_int8_frac=cfg.k_int8_frac, normalize_channels=cfg.normalize_channels,
             offline_head_prior=offline_head_prior,
             online_head_mass=h_online,
         )
@@ -428,7 +458,7 @@ def make_probe_policy_fns(
             kh_mode=cfg.kh_mode,
             target_k_bits=cfg.k_target_bits,
             use_fp16_top_tier=use_fp16,
-            k_int8_frac=cfg.k_int8_frac,
+            k_int8_frac=cfg.k_int8_frac, normalize_channels=cfg.normalize_channels,
             offline_head_prior=offline_head_prior,
             online_head_mass=h_online,
         )
@@ -444,7 +474,7 @@ def make_probe_policy_fns(
                     kh_mode=kh_p,
                     target_k_bits=cfg.k_target_bits,
                     use_fp16_top_tier=False,
-                    k_int8_frac=cfg.k_int8_frac,
+                    k_int8_frac=cfg.k_int8_frac, normalize_channels=cfg.normalize_channels,
                     offline_head_prior=offline_head_prior,
                     online_head_mass=h_online,
                 )
@@ -646,6 +676,8 @@ def make_online_policy_fns(
     cfg: CoTKVGuardConfig,
     wo_norms: torch.Tensor,
     offline_head_prior: torch.Tensor | None = None,
+    *,
+    use_decode_q: bool = True,
 ):
     """Build `(quant_page_fn, post_page_fn, rollout_flags)` for `src.online_paged_quant.run_batched_paged_rollout`."""
     wo_perm, wo_invperm, wo_block_w = precompute_wo_sorted_blocks(wo_norms)
@@ -666,7 +698,7 @@ def make_online_policy_fns(
                 kh_mode=init_kh,
                 target_k_bits=cfg.k_target_bits,
                 use_fp16_top_tier=use_fp16,
-                k_int8_frac=cfg.k_int8_frac,
+                k_int8_frac=cfg.k_int8_frac, normalize_channels=cfg.normalize_channels,
                 offline_head_prior=offline_head_prior,
                 online_head_mass=None,
             )
@@ -711,7 +743,7 @@ def make_online_policy_fns(
             st.extra["k_range_sum"] = torch.zeros_like(st.prompt_abs_q)
             st.extra["k_range_pages"] = 0
         if p_idx <= max(8, _p_cal_for(st) + 1) or cfg.kc_mode == "periodic_1024":
-            kr = (k_slice[0].float().amax(dim=1) - k_slice[0].float().amin(dim=1)).cpu()
+            kr = (k_slice[0].float().amax(dim=1) - k_slice[0].float().amin(dim=1)).to(st.prompt_abs_q.device)
             st.extra["k_range_sum"][l_idx] += kr
             if l_idx == n_layers - 1:
                 st.extra["k_range_pages"] += 1
@@ -748,7 +780,9 @@ def make_online_policy_fns(
 
         # 1. Calibrate K level map at p_cal for KC-1 / KC-2
         if cfg.kc_mode in ("tcal_forward", "tcal_refresh") and completed_p_idx == p_cal and "cal_k_map" not in st.extra:
-            if st.decode_abs_q_cnt > 0:
+            if not use_decode_q:
+                q_cal = st.prompt_abs_q
+            elif st.decode_abs_q_cnt > 0:
                 q_dec = st.decode_abs_q_sum / float(st.decode_abs_q_cnt)
                 q_cal = 0.35 * st.prompt_abs_q + 0.65 * q_dec
             else:
@@ -764,7 +798,7 @@ def make_online_policy_fns(
                 kh_mode=cfg.kh_mode,
                 target_k_bits=cfg.k_target_bits,
                 use_fp16_top_tier=use_fp16,
-                k_int8_frac=cfg.k_int8_frac,
+                k_int8_frac=cfg.k_int8_frac, normalize_channels=cfg.normalize_channels,
                 offline_head_prior=offline_head_prior,
                 online_head_mass=h_online,
             )
@@ -792,7 +826,7 @@ def make_online_policy_fns(
                 kh_mode=cfg.kh_mode,
                 target_k_bits=cfg.k_target_bits,
                 use_fp16_top_tier=False,
-                k_int8_frac=cfg.k_int8_frac,
+                k_int8_frac=cfg.k_int8_frac, normalize_channels=cfg.normalize_channels,
                 offline_head_prior=offline_head_prior,
                 online_head_mass=h_online,
             )

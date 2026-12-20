@@ -53,7 +53,8 @@ def normalize_answer(text: str | None) -> str | None:
     value = value.replace("\\!", "").replace("\\ ", "").replace(" ", "")
     value = value.replace("tfrac", "frac").replace("dfrac", "frac")
     value = value.replace("\\left", "").replace("\\right", "")
-    value = value.replace("$", "")
+    value = value.replace("\\$", "").replace("$", "")
+    value = value.replace("^{\\circ}", "").replace("^\\circ", "").replace("\\circ", "").replace("°", "")
     value = value.rstrip(".")
     return value
 
@@ -226,11 +227,12 @@ def _adapt_lcb_row(row: dict, index: int) -> dict:
 
 
 def load_benchmark_problems(dataset_name: str, limit: int | None = None) -> list[dict]:
-    """Load `aime2025`, `aime2026`, `gpqa_diamond`, `livecodebench`, or `math500` offline from HF cache."""
+    """Load `aime2024`, `aime2025`, `aime2026`, `gpqa_diamond`, `livecodebench`, or `math500` offline from HF cache."""
     from datasets import load_dataset
     from huggingface_hub import hf_hub_download
 
     spec = {
+        "aime2024": ("HuggingFaceH4/aime_2024", None, "train", "math", None),
         "aime2025": ("MathArena/aime_2025", "data/train-00000-of-00001.parquet", None, "math", None),
         "aime2026": ("MathArena/aime_2026", "data/train-00000-of-00001.parquet", None, "math", None),
         "math500": ("HuggingFaceH4/MATH-500", None, "test", "math", 100),
@@ -269,6 +271,45 @@ def load_benchmark_problems(dataset_name: str, limit: int | None = None) -> list
         problems.append(item)
         if eff_lim is not None and len(problems) >= eff_lim:
             break
+    return problems
+
+
+MATH_DEV128_PATH = Path(__file__).resolve().parents[1] / "data" / "math_dev128.jsonl"
+MATH_DEV128_META_PATH = MATH_DEV128_PATH.with_name("math_dev128_meta.json")
+MATH_DEV_SUBSETS = {
+    "dev32": 0,
+    "dev64": 1,
+    "dev128": 3,
+}
+
+
+def load_math_dev128(subset: str = "dev128", manifest: Path | None = None) -> list[dict]:
+    """Load the frozen MATH-Dev128 manifest. `subset` is `dev32`, `dev64`, or `dev128`."""
+    if subset not in MATH_DEV_SUBSETS:
+        raise ValueError(f"Unknown MATH-Dev subset {subset}")
+    path = Path(manifest) if manifest is not None else MATH_DEV128_PATH
+    max_rank = MATH_DEV_SUBSETS[subset]
+    problems = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        if int(row["nest_rank"]) > max_rank:
+            continue
+        problems.append(
+            {
+                "id": str(row["id"]),
+                "prompt": str(row["problem"]),
+                "gold": str(row["gold"]),
+                "task": "math",
+                "dataset": "math_dev128",
+                "subject": row["subject"],
+                "level": int(row["level"]),
+                "nest_rank": int(row["nest_rank"]),
+                "item_seed": int(row["item_seed"]),
+                "source_index": int(row["source_index"]),
+            }
+        )
     return problems
 
 

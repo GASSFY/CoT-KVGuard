@@ -1,0 +1,88 @@
+{
+  "A0": {
+    "offline_prior": "sweet271_offline_head_prior.pt",
+    "head_weight": "sweet_floor_sqrt",
+    "k_q_aware": "0.35_prompt_plus_0.65_decode",
+    "kc_mode": "tcal_refresh",
+    "t_cal": 512,
+    "v": "write_payload",
+    "note": "Frozen original sweet_271."
+  },
+  "A1-delayed": {
+    "offline_prior": "sweet271_offline_head_prior.pt",
+    "head_weight": "sweet_floor_sqrt",
+    "k_q_aware": "prompt_only",
+    "kc_mode": "a1_delayed",
+    "t_cal": 512,
+    "k_range": "through_tcal",
+    "v": "write_payload",
+    "note": "Diagnostic: Prompt Q only; lifecycle and K-range window match A0.",
+    "allowed_contrast": "A0_vs_A1-delayed = Q source only"
+  },
+  "A1": {
+    "offline_prior": "sweet271_offline_head_prior.pt",
+    "head_weight": "sweet_floor_sqrt",
+    "k_q_aware": "prompt_only",
+    "kc_mode": "prompt_only_immediate",
+    "t_cal": 0,
+    "k_range": "prompt",
+    "v": "write_payload",
+    "note": "Immediate Prompt-only deployment candidate.",
+    "allowed_contrast": "A1-delayed_vs_A1 = Prompt-only Deployment Transition (NOT pure timing)"
+  },
+  "A2-floor": {
+    "offline_prior": "raw_prior_n8.pt",
+    "head_weight": "sweet_floor_sqrt",
+    "k_q_aware": "prompt_only",
+    "kc_mode": "prompt_only_immediate",
+    "t_cal": 0,
+    "v": "write_payload",
+    "note": "N=8 raw prior with sweet floor weight.",
+    "allowed_contrast": "A1_vs_A2-floor = prior construction difference; NOT sample-size alone"
+  },
+  "A2": {
+    "offline_prior": "raw_prior_n8.pt",
+    "head_weight": "sqrt_mean_norm",
+    "k_q_aware": "prompt_only",
+    "kc_mode": "prompt_only_immediate",
+    "t_cal": 0,
+    "v": "write_payload",
+    "note": "N=8 raw prior, no floor.",
+    "allowed_contrast": "A2-floor_vs_A2 = head-weight floor only"
+  },
+  "A3": {
+    "offline_prior": "eb_prior_n8.pt",
+    "head_weight": "sqrt_mean_norm",
+    "k_q_aware": "prompt_only",
+    "kc_mode": "prompt_only_immediate",
+    "t_cal": 0,
+    "v": "write_payload",
+    "note": "N=8 EB prior, no floor. Same traces as A2.",
+    "allowed_contrast": "A2_vs_A3 = EB shrinkage only"
+  },
+  "A1-delayed-prompt-range": {
+    "offline_prior": "sweet271_offline_head_prior.pt",
+    "head_weight": "sweet_floor_sqrt",
+    "k_q_aware": "prompt_only",
+    "kc_mode": "a1_delayed_prompt_range",
+    "t_cal": 512,
+    "k_range": "prompt",
+    "v": "write_payload",
+    "teacher_forcing_only": true,
+    "note": "Optional TF-only diagnostic: delayed lifecycle with prompt-only K range.",
+    "allowed_contrast": "A1-delayed_vs_A1-delayed-prompt-range = K-range window only"
+  },
+  "shared": {
+    "model": "deepseek-ai/DeepSeek-R1-Distill-Llama-8B",
+    "k_target_bits": 2.92,
+    "k_int8_frac": 0.02,
+    "v_int4_tiles": 4,
+    "group_size": 32,
+    "k_quantization": "quantize_k_by_level_map",
+    "v_quantization": "quantize_v_tile32/write_payload"
+  },
+  "interpretation_rules": {
+    "forbid_timing_only_for_A1_delayed_vs_A1": true,
+    "forbid_sample_size_only_for_A1_vs_A2_floor": true
+  }
+}

@@ -25,7 +25,26 @@ from cot_kvguard.probe_runner import _rotary_fn_for_model
 
 
 def _fast_sdpa_gqa_forward(module, query, key, value, attention_mask, dropout=0.0, scaling=None, **kwargs):
+    from .kernels.runtime import split_attention_enabled, graph_length
+    valid_length = graph_length.get()
+    if valid_length is not None:
+        from .kernels.split_decode import split_decode
+        out = split_decode(query, key, value, scale=scaling, valid_length=valid_length)
+        return out.transpose(1, 2).contiguous(), None
+    if (split_attention_enabled() and query.is_cuda and not module.training and attention_mask is None
+            and query.shape[2:] == (1, 128) and query.stride(-1) == 1
+            and key.stride(-1) == 1 and value.stride(-1) == 1):
+        from .kernels.split_decode import split_decode
+        out = split_decode(query, key, value, scale=scaling)
+        return out.transpose(1, 2).contiguous(), None
     is_causal = (query.shape[2] > 1) and (attention_mask is None)
+    if is_causal and query.shape[2] != key.shape[2]:
+        # Chunked prefill queries are the suffix of the existing cache. SDPA's
+        # is_causal uses an upper-left triangle for unequal Q/K lengths.
+        qpos = torch.arange(query.shape[2], device=query.device) + key.shape[2] - query.shape[2]
+        kpos = torch.arange(key.shape[2], device=query.device)
+        attention_mask = kpos[None, :] <= qpos[:, None]
+        is_causal = False
     out = F.scaled_dot_product_attention(
         query,
         key,
@@ -96,6 +115,11 @@ class PreallocPrefixLayer(CacheLayerMixin):
         value_states: torch.Tensor,
         cache_kwargs: Optional[dict[str, Any]] = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
+        if getattr(self, "graph_mode", False):
+            positions = cache_kwargs["cache_position"]
+            self.keys.index_copy_(2, positions, key_states)
+            self.values.index_copy_(2, positions, value_states)
+            return self.keys, self.values
         del cache_kwargs
         incoming = int(key_states.shape[-2])
         start = self.cur_len
@@ -332,6 +356,8 @@ def run_batched_paged_rollout(
         device=device,
     )
 
+    from .kernels.runtime import enabled
+    stats_device = device if enabled() else torch.device("cpu")
     states: list[OnlineSeqState] = []
     for i in range(bsz):
         ex = dict(shared_extra or {})
@@ -344,9 +370,9 @@ def run_batched_paged_rollout(
                 left_pad=left_pads[i],
                 prompt_len=prompt_lengths[i],
                 quantized_end=left_pads[i] + sink,
-                prompt_abs_q=torch.zeros((n_layers, n_kv, head_dim), dtype=torch.float32),
-                ema_abs_q=torch.zeros((n_layers, n_kv, head_dim), dtype=torch.float32),
-                decode_abs_q_sum=torch.zeros((n_layers, n_kv, head_dim), dtype=torch.float32),
+                prompt_abs_q=torch.zeros((n_layers, n_kv, head_dim), dtype=torch.float32, device=stats_device),
+                ema_abs_q=torch.zeros((n_layers, n_kv, head_dim), dtype=torch.float32, device=stats_device),
+                decode_abs_q_sum=torch.zeros((n_layers, n_kv, head_dim), dtype=torch.float32, device=stats_device),
                 extra=ex,
             )
         )
@@ -373,13 +399,13 @@ def run_batched_paged_rollout(
                 p_gs = max(st.left_pad, c_s)
                 p_ge = min(st.left_pad + st.prompt_len, c_e)
                 if p_ge > p_gs:
-                    st.prompt_abs_q[l_idx] += abs_q[row_i, :, (p_gs - c_s) : (p_ge - c_s), :].sum(dim=1).cpu()
+                    st.prompt_abs_q[l_idx] += abs_q[row_i, :, (p_gs - c_s) : (p_ge - c_s), :].sum(dim=1).to(stats_device)
                     if l_idx == 0:
                         prompt_q_counts[row_i] += (p_ge - p_gs)
                 e_gs = max(st.left_pad, c_s)
                 e_ge = c_e
                 if e_ge > e_gs:
-                    st.ema_abs_q[l_idx] += abs_q[row_i, :, (e_gs - c_s) : (e_ge - c_s), :].sum(dim=1).cpu()
+                    st.ema_abs_q[l_idx] += abs_q[row_i, :, (e_gs - c_s) : (e_ge - c_s), :].sum(dim=1).to(stats_device)
                     if l_idx == 0:
                         ema_q_counts[row_i] += (e_ge - e_gs)
         return h_fn
@@ -409,7 +435,7 @@ def run_batched_paged_rollout(
         h.remove()
 
     def _refresh_init_k_stats(cur_cache: PreallocPrefixCache, row_i: int, st: OnlineSeqState, cur_w: int) -> None:
-        p_ranges = torch.zeros((n_layers, n_kv, head_dim), dtype=torch.float32)
+        p_ranges = torch.zeros((n_layers, n_kv, head_dim), dtype=torch.float32, device=stats_device)
         ks_start = st.left_pad + sink
         ks_end = min(st.left_pad + max(st.prompt_len, sink + page_size), cur_w)
         if ks_end <= ks_start:
@@ -417,7 +443,7 @@ def run_batched_paged_rollout(
             ks_end = cur_w
         for l_idx in range(n_layers):
             seg = cur_cache.layers[l_idx].keys[row_i, :, ks_start:ks_end, :].float()
-            p_ranges[l_idx] = (seg.amax(dim=1) - seg.amin(dim=1)).cpu()
+            p_ranges[l_idx] = (seg.amax(dim=1) - seg.amin(dim=1)).to(stats_device)
         st.extra["init_k_range"] = p_ranges
 
     for row_i, st in enumerate(states):
@@ -445,6 +471,8 @@ def run_batched_paged_rollout(
     if track_online_q_ema or track_online_attn_hits:
         def make_decode_hook(l_idx: int):
             def h_fn(module, args, kwargs, output):
+                if active_ctx.get("graph_capture", False):
+                    return
                 step_now = active_ctx["step"]
                 cur_cache = active_ctx["cache"]
                 cur_origins = active_ctx["origins"]
@@ -463,7 +491,7 @@ def run_batched_paged_rollout(
                 q, _ = apply_rotary(q, k_d, cos, sin)
 
                 if need_q:
-                    abs_q = q[:, :, 0, :].float().abs().view(b_cur, n_kv, n_groups, head_dim).mean(dim=2).cpu()
+                    abs_q = q[:, :, 0, :].float().abs().view(b_cur, n_kv, n_groups, head_dim).mean(dim=2).to(stats_device)
                     for loc_i, orig_i in enumerate(cur_origins):
                         st = states[orig_i]
                         cur_seq_pos = cur_cache.seq_len - 1
@@ -538,6 +566,8 @@ def run_batched_paged_rollout(
     ) -> None:
         w_has_pad = bool((w_leftpad > 0).any().item()) if w_leftpad.numel() else False
         first_iter = True
+        graph_runner = None
+        from .kernels.runtime import graph_enabled
         for step in range(start_step, max_rem_steps):
             if not w_origins:
                 break
@@ -626,18 +656,28 @@ def run_batched_paged_rollout(
                 active_ctx["origins"] = w_origins
 
             w_cache.ensure_capacity(cur_cache_pos + 2, slab=4096)
-            out = model(
-                input_ids=next_tok,
-                attention_mask=w_mask[:, :, :, : cur_cache_pos + 1] if (w_has_pad and w_mask is not None) else None,
-                position_ids=w_next_pos.unsqueeze(1),
-                past_key_values=w_cache,
-                cache_position=torch.tensor([cur_cache_pos], device=device, dtype=torch.long),
-                use_cache=True,
-                logits_to_keep=1,
-            )
-            w_logits = out.logits[:, -1, :]
+            use_graph = (graph_enabled() and len(w_origins) == 1 and not w_has_pad
+                         and not track_online_attn_hits
+                         and not (track_online_q_ema and step <= online_q_max_step and step % 16 == 0))
+            if use_graph:
+                from .kernels.graph_decode import GraphDecodeRunner
+                if graph_runner is None or not graph_runner.matches(w_cache):
+                    graph_runner = GraphDecodeRunner(model, w_cache, active_ctx)
+                w_logits = graph_runner(next_tok, w_next_pos, cur_cache_pos)
+            else:
+                out = model(
+                    input_ids=next_tok,
+                    attention_mask=w_mask[:, :, :, : cur_cache_pos + 1] if (w_has_pad and w_mask is not None) else None,
+                    position_ids=w_next_pos.unsqueeze(1),
+                    past_key_values=w_cache,
+                    cache_position=torch.tensor([cur_cache_pos], device=device, dtype=torch.long),
+                    use_cache=True,
+                    logits_to_keep=1,
+                )
+                w_logits = out.logits[:, -1, :]
             w_next_pos = w_next_pos + 1
-            del out
+            if not use_graph:
+                del out
 
             if suffix_quant_fn is not None:
                 new_total_len = w_cache.seq_len

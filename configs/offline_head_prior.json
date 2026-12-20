@@ -1,0 +1,19 @@
+{
+  "model": "deepseek-ai/DeepSeek-R1-Distill-Llama-8B",
+  "seed": 0,
+  "num_samples": 2,
+  "sink": 32,
+  "max_cal_len": 8192,
+  "output": "artifacts/offline_head_prior.pt",
+  "dataset": {
+    "type": "hf",
+    "path": "simplescaling/s1K-1.1",
+    "split": "train",
+    "prompt_field": "question",
+    "response_fields": [
+      "deepseek_thinking_trajectory",
+      "deepseek_attempt"
+    ],
+    "id_field": "id"
+  }
+}

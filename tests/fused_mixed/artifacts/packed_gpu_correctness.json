@@ -1,0 +1,25 @@
+{
+  "fail_fast": 0.015625,
+  "results": {
+    "plane_driven_splits1": {
+      "emax": 0.000997304916381836,
+      "rmse": 0.0002477661182638258,
+      "pass": true
+    },
+    "plane_driven_splits2": {
+      "emax": 0.000997304916381836,
+      "rmse": 0.00024776606005616486,
+      "pass": true
+    },
+    "mask_driven_splits1": {
+      "emax": 0.000997304916381836,
+      "rmse": 0.0002477661182638258,
+      "pass": true
+    },
+    "mask_driven_splits2": {
+      "emax": 0.000997304916381836,
+      "rmse": 0.00024776606005616486,
+      "pass": true
+    }
+  }
+}
