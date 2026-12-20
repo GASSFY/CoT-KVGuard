@@ -13,3 +13,14 @@ results/
 *.tmp
 *.pt
 !artifacts/offline_head_prior.pt
+.vscode/
+tests/**/__pycache__/
+tests/**/.pytest_cache/
+tests/rpkv/results/
+tests/fused_mixed/results/
+!tests/rpkv/artifacts/*.pt
+!tests/fused_mixed/artifacts/*.pt
+!artifacts/prior_sample_counts/*.pt
+career/*
+.trae/*
+paper/*
