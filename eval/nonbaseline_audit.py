@@ -8,13 +8,13 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 RESULTS = ROOT / 'results'
-OUT = ROOT / 'paper/非基线消融.md'
+OUT = ROOT / 'paper/全历史先验消融.md'
 GROUPS = {
-    'E01': ['2/e01_248', '4/e01_seed1', 'cross/qwen_e01_seed0'],
+    '全历史先验': ['cross/sealed_seed0', 'cross/sealed_seed1', 'qwen_sealed/qwen_sealed_seed0'],
+    '远距先验 E01': ['2/e01_248', '4/e01_seed1', 'cross/qwen_e01_seed0'],
     '去归一化': ['absolute/abs_seed0', 'absolute/abs_seed1', 'cross/qwen_abs_seed0'],
     '部分归一化': ['partial/half_seed0', 'partial/half_seed1', 'partial/qwen_half_seed0'],
     'MixKVQ 复现': ['1/mix248', '4/mix_seed1', 'cross/qwen_mix_seed0'],
-    '全部封存页': ['cross/sealed_seed0', 'cross/sealed_seed1'],
     '无头先验 E00': ['2/e00_248', 'cross/uniform_seed1'],
     'Decode Q 无头先验 E10': ['2/e10_248'],
     'Decode Q 有头先验 E11': ['1/e11_248'],
@@ -33,6 +33,8 @@ def load(group, idx, manifest, reference):
     expected = dict(model='deepseek-ai/DeepSeek-R1-Distill-'+model, seed=seed, item_seed=seed,
                     method=folder.name, temperature=.6, top_p=.95, max_new_tokens=32768,
                     batch_size=1, sink=32, page_size=128, group_size=32)
+    if group.startswith('qwen_sealed/'):
+        expected.update(normalize_channels=True, head_prior=True, decode_q=False, t_cal=512)
     if group.startswith('partial/'):
         expected.update(normalize_channels=.5, head_prior=True, decode_q=False, t_cal=512)
     rows = {}
@@ -68,9 +70,9 @@ def main():
     groups = {name:[load(path,i,manifest,ref) for i,path in enumerate(paths)]
               for name,paths in GROUPS.items()}
     now = datetime.now(ZoneInfo('Asia/Shanghai'))
-    lines = ['# AIME 消融冻结审计', '', f'北京时间 {now:%Y-%m-%d %H:%M}。在项目根目录执行 `python -m eval.nonbaseline_audit` 更新。', '',
-             '## 冻结条件', '',
-             '沿用 E01。部分归一化是追加探索，须在三个完整组均严格超过 E01，且有同策略消融与打包内核一致性验证，才建议切换。缺组或持平保留 E01。既有消融仅归属于实测方法。禁止按模型挑最高分。', '',
+    lines = ['# AIME 消融对照', '', f'北京时间 {now:%Y-%m-%d %H:%M}。在项目根目录执行 `python -m eval.nonbaseline_audit` 更新。', '',
+             '## 实验设置', '',
+             '主方法采用全部已封存页的注意力先验。E01 使用远距先验。去归一化和部分归一化基于远距先验，与主方法比较时同时改变了两项设置。', '',
              '所有组按题号、标准答案、模型、种子、提示哈希与长度、采样和预算元数据核对。AIME 2025 和 2026 各 30 题，32K 上限，名义 2.4765625 bit。结果取自逐题记录，不重新判卷。', '',
              '## 自由生成', '', '列名数字表示种子。每格为答对数 / 已完成数，未满 60 不作结论。', '',
              '|方法|Llama 0|Llama 1|Qwen 0|','|---|---:|---:|---:|']
@@ -82,14 +84,11 @@ def main():
             if len(run) == 60:
                 scores[name,i] = np.array([run[k][0] for k in sorted(manifest)])
         lines.append('|'+name+'|'+'|'.join(cells)+'|')
-    ready = all(('部分归一化',i) in scores and scores['部分归一化',i].sum() > scores['E01',i].sum()
-                for i in range(3))
-    lines.extend(['', '部分归一化的切换分数条件'+('已满足，仍需验证消融及内核。' if ready else '尚未满足。'),
-                  '', '## 完整组配对差值', '',
-                  '正值表示 E01 占优。单位为百分点，括号内为按题重采样 10,000 次的 95% 区间。Llama 双种子先对同题取平均。区间未校正多重比较。', '',
-                  '|E01 减去|Llama 0|Llama 1|Llama 双种子|Qwen 0|','|---|---:|---:|---:|---:|'])
+    lines.extend(['', '## 完整组配对差值', '',
+                  '正值表示全历史先验占优。单位为百分点，括号内为按题重采样 10,000 次的 95% 区间。Llama 双种子先对同题取平均。区间未校正多重比较。', '',
+                  '|全历史先验减去|Llama 0|Llama 1|Llama 双种子|Qwen 0|','|---|---:|---:|---:|---:|'])
     for name in list(groups)[1:]:
-        diff = {i:scores['E01',i]-scores[name,i] for i in range(3) if (name,i) in scores}
+        diff = {i:scores['全历史先验',i]-scores[name,i] for i in range(3) if (name,i) in scores and ('全历史先验',i) in scores}
         if 0 in diff and 1 in diff:
             diff[3] = (diff[0]+diff[1])/2
         lines.append('|'+name+'|'+'|'.join(stats(diff[i]) if i in diff else '—' for i in [0,1,3,2])+'|')
@@ -102,6 +101,7 @@ def main():
     lines.extend(['', '## 解释边界', '',
                   'E00 和 E01 均保留提示 Q，不能据此断言移除全部 Q 会损失多少。E10 和 E11 额外使用解码 Q。高 K 对照同时更改 V 预算。', '',
                   '只有两个完整种子均支持远距先验时才报告方向一致。机制回放、自由生成和系统原型须分别报告。AIME 已参与方法选择，泛化应由冻结后的独立任务验证。'])
+    OUT.parent.mkdir(parents=True, exist_ok=True)
     tmp = OUT.with_suffix('.md.tmp')
     tmp.write_text('\n'.join(lines)+'\n')
     tmp.replace(OUT)

@@ -1,4 +1,4 @@
-"""All sealed pages control, with the same two calibration records as E01."""
+"""Build the main all-sealed prior using the same traces as the long-range control."""
 import torch,json
 from pathlib import Path
 from calib.routing_audit import (AutoModelForCausalLM,AutoTokenizer,load_prior_artifact,
@@ -20,6 +20,7 @@ def main():
     assert len(train)==2
     m=torch.stack(train).mean(0)
     assert torch.corrcoef(torch.stack((m[...,0].flatten(),prior.flatten())))[0,1]>.999
+    Path("results/freeze").mkdir(parents=True, exist_ok=True)
     torch.save(dict(head_prior=m[...,1],metadata=dict(model=cfg['model'],trace_ids=meta['trace_ids'],kind='all_sealed')),
                'results/freeze/sealed.pt')
 if __name__=='__main__':main()

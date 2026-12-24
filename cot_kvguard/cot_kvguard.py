@@ -5,7 +5,7 @@ systematically measure BOTH effectiveness AND Compute-ROI:
 
   K-Head Allocation (`kh_mode`):
     - "equal"         (KH-0): Equal channel quota per head (0 runtime cost)
-    - "offline_prior" (KH-1): Disjoint calibration prior of head long-range mass (0 runtime cost)
+    - "offline_prior" (KH-1): Disjoint calibration prior of head attention mass (0 runtime cost)
     - "online_tcal"   (KH-2): Single early-decode online head retrieval mass at T_cal (low cost)
     - "fusion"        (KH-3): 50/50 fusion of offline prior + online T_cal mass (low cost)
 
@@ -53,12 +53,12 @@ from cot_kvguard.quant_ops import (
 @dataclass
 class CoTKVGuardConfig:
     name: str
-    budget_tier: str                 # "iso_248" or "sweet_271"
+    budget_tier: str                 # "iso_248"
     kh_mode: str = "offline_prior"   # "equal" | "offline_prior" | "online_tcal" | "fusion"
     kc_mode: str = "tcal_refresh"    # "prompt_fp16" | "prompt_int8" | "tcal_forward" | "tcal_refresh" | "periodic_1024"
     vp_mode: str = "write_payload"   # "homog_int2" | "wo_channel" | "write_payload" | "write_payload_tok" | "reswin_hit" | "staging_1k_iso" | "staging_1k_ceil" | "oracle_fut_hit"
     t_cal: int = 512                 # 256, 512, or 1024 decode tokens
-    k_target_bits: float = 2.92      # target nominal data bits for K
+    k_target_bits: float = 2.453125      # target nominal data bits for K
     v_int4_tiles: int = 4            # out of 16 [32x32] tiles per 128x128 page -> 2.0 + 0.125 * v_int4_tiles bits
     k_int8_frac: float = 0.02        # top 2% channels globally get INT8 (when using INT8/4/2)
     normalize_channels: bool | float = True
@@ -677,7 +677,7 @@ def make_online_policy_fns(
     wo_norms: torch.Tensor,
     offline_head_prior: torch.Tensor | None = None,
     *,
-    use_decode_q: bool = True,
+    use_decode_q: bool = False,
 ):
     """Build `(quant_page_fn, post_page_fn, rollout_flags)` for `src.online_paged_quant.run_batched_paged_rollout`."""
     wo_perm, wo_invperm, wo_block_w = precompute_wo_sorted_blocks(wo_norms)

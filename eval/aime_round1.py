@@ -15,7 +15,8 @@ CONTROL = os.environ.get("AIME_CONTROL")
 ROUND4 = os.environ.get("AIME_ROUND4") == "1"
 FREEZE = os.environ.get("AIME_FREEZE") == "1"
 PARTIAL = os.environ.get("AIME_PARTIAL") == "1"
-CROSS = PARTIAL or os.environ.get("AIME_CROSS") == "1"
+QWEN_SEALED = os.environ.get("AIME_QWEN_SEALED") == "1"
+CROSS = QWEN_SEALED or PARTIAL or os.environ.get("AIME_CROSS") == "1"
 if CROSS:
     if FREEZE or ROUND4 or CONTROL or ABLATIONS:
         raise ValueError("Conflicting rounds")
@@ -23,6 +24,11 @@ if CROSS:
     METHODS = dict.fromkeys(("sealed_seed0","qwen_e01_seed0","qwen_mix_seed0",
                              "qwen_abs_seed0","sealed_seed1","uniform_seed1"),(2.453125,2.5))
     METHODS["qwen_mix_seed0"]=(2.953125,2)
+    if QWEN_SEALED:
+        if PARTIAL:
+            raise ValueError("Conflicting normalization policies")
+        ROOT = Path("results/freeze/qwen_sealed")
+        METHODS = {"qwen_sealed_seed0": (2.453125,2.5)}
     if PARTIAL:
         ROOT = Path("results/freeze/partial")
         METHODS = dict.fromkeys(("qwen_half_seed0","half_seed0","half_seed1"),(2.453125,2.5))
@@ -85,7 +91,7 @@ def summarize():
         pairs = [("e01_248","perm_e01"),("ours_k","flat_k"),("e01_seed1","mix_seed1")]
     if FREEZE or CROSS:
         pairs = []
-    if CROSS and not PARTIAL:
+    if CROSS and not PARTIAL and not QWEN_SEALED:
         pairs = [("qwen_e01_seed0","qwen_mix_seed0"),("qwen_abs_seed0","qwen_e01_seed0")]
     for m, b in pairs:
         ids = data[m].keys() & data[b].keys()
@@ -120,7 +126,8 @@ def run(method, smoke=False):
     from cot_kvguard.online_paged_quant import run_batched_paged_rollout
     from cot_kvguard.kernels.runtime import kernel_backend
     from eval.aime_mix248 import make_mix248
-    from eval.aime_e11 import make_e11
+    from eval.kvguard_policy import make_kvguard
+    from cot_kvguard.presets import LONG_RANGE_CONTROL
 
     qwen = CROSS and method.startswith("qwen_")
     name = "deepseek-ai/DeepSeek-R1-Distill-Qwen-7B" if qwen else DEEPSEEK_R1_DISTILL_LLAMA_8B.model_id
@@ -149,35 +156,36 @@ def run(method, smoke=False):
                 pre,post,flags=make_mix248()
                 suffix=pre
             else:
-                prior_path=Path("results/freeze/qwen_prior.pt" if qwen else
+                prior_path=Path("results/freeze/qwen_sealed.pt" if QWEN_SEALED else
+                                "results/freeze/qwen_prior.pt" if qwen else
                                 "results/freeze/sealed.pt" if m.startswith("sealed") else "artifacts/offline_head_prior.pt")
-                pre,suffix,post,flags=make_e11(model,decode_q=False,prior_path=prior_path,
+                pre,suffix,post,flags=make_kvguard(model,decode_q=False,prior_path=prior_path,
                     head_prior=m!="uniform_seed1",normalize_channels=0.5 if PARTIAL else m!="qwen_abs_seed0")
         elif FREEZE:
             prior_path = Path("artifacts/offline_head_prior.pt")
-            pre, suffix, post, flags = make_e11(model,decode_q=False,normalize_channels=False)
+            pre, suffix, post, flags = make_kvguard(model,prior_path=prior_path,decode_q=False,normalize_channels=False)
         elif ROUND4 and m != "mix_seed1":
             prior_path = ROOT/"permuted.pt" if m=="perm_e01" else Path("artifacts/offline_head_prior.pt")
-            pre, suffix, post, flags = make_e11(model, decode_q=False, head_prior=m!="flat_k",
+            pre, suffix, post, flags = make_kvguard(model, decode_q=False, head_prior=m!="flat_k",
                                                 k_only=m=="flat_k", prior_path=prior_path)
         elif CONTROL:
             if m != CONTROL:
                 raise ValueError(m)
             prior_path = Path("artifacts/dist_e01.pt" if m=="dist_e01" else "artifacts/offline_head_prior.pt")
             prior_hash = hashlib.sha256(prior_path.read_bytes()).hexdigest()
-            pre, suffix, post, flags = make_e11(model, decode_q=False, k_only=m=="ours_k", prior_path=prior_path)
+            pre, suffix, post, flags = make_kvguard(model, decode_q=False, k_only=m=="ours_k", prior_path=prior_path)
         elif m in ("mix248","mix_seed1"):
             pre, post, flags = make_mix248()
             suffix = pre
         elif ABLATIONS:
-            pre, suffix, post, flags = make_e11(model, decode_q=m[1]=="1", head_prior=m[2]=="1")
+            pre, suffix, post, flags = make_kvguard(model, prior_path=LONG_RANGE_CONTROL, decode_q=m[1]=="1", head_prior=m[2]=="1")
         elif m == "e11_248":
-            pre, suffix, post, flags = make_e11(model)
+            pre, suffix, post, flags = make_kvguard(model, prior_path=LONG_RANGE_CONTROL, decode_q=True)
         else:
             pre, suffix, post, flags = None, None, None, {}
         cap = 768 if smoke else 32768
         for item in (items[:1] if smoke else items):
-            if PARTIAL and (ROOT/"stop_after_item").exists():
+            if (PARTIAL or QWEN_SEALED) and (ROOT/"stop_after_item").exists():
                 print("Closing exploratory queue at item boundary for kernel measurements",flush=True)
                 return
             path = ROOT / m / (item["dataset"]+"_"+item["id"]+".json")

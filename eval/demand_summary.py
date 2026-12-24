@@ -36,19 +36,21 @@ def main(qwen=False):
         print('blocked',i,'in-window, other',same.mean(),cross.mean())
         report('blocked matched minus cross',same-cross)
         print('blocked overlap same vs cross',overlap(blocked[:,:,:,i],test).mean(),overlap(blocked[:,:,:,1-i],test).mean())
-    from cot_kvguard.offline_prior import load_prior_artifact
-    prior=load_prior_artifact("results/freeze/qwen_prior.pt" if qwen else "artifacts/offline_head_prior.pt")[0].numpy()
+    from cot_kvguard.presets import load_sealed_prior, SEALED_PRIOR, QWEN_SEALED_PRIOR
+    prior=load_sealed_prior(QWEN_SEALED_PRIOR if qwen else SEALED_PRIOR).numpy()
     w=.3+.7*np.sqrt(prior/prior.mean())
     test=blocked[:,:,:,1,::-1]
     early=blocked[:,:,:,0]
     adj=value(early*w[None,:,:,None],test)
-    print('late from early with prior vs without',adj.mean(),value(early,test).mean())
+    print('late from early with all-sealed prior vs without',adj.mean(),value(early,test).mean())
     report('fixed calibration added to early gain',adj-value(early,test))
     table={k:np.array([v[k] for v in a.values()]) for k in next(iter(a.values()))}
-    for k in ['rotated','sealed','flat']:
-        rel=1-table['e01']/table[k]
+    for k in ['e01','flat']:
+        rel=1-table['sealed']/table[k]
         report(k+' same pages late minus early relative reduction pp',100*(rel[:,5]-rel[:,4]))
-    print('absolute vs e01 reduction',1-table['absolute'].mean(0)/table['e01'].mean(0))
+    rotated=1-table['e01']/table['rotated']
+    report('long-range E01 vs rotated, late minus early pp',100*(rotated[:,5]-rotated[:,4]))
+    print('long-range controls: absolute vs e01 reduction',1-table['absolute'].mean(0)/table['e01'].mean(0))
     print('absolute vs raw reduction',1-table['absolute'].mean(0)/table['raw'].mean(0))
 if __name__=='__main__':
     import sys

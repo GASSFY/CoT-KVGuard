@@ -10,9 +10,8 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 from .bench_datasets import format_problem_prompt, load_benchmark_problems, score_completion
 from .cot_kvguard import make_online_policy_fns
 from .models import DEEPSEEK_R1_DISTILL_LLAMA_8B, get_adapter
-from .offline_prior import load_prior_artifact
 from .online_paged_quant import run_batched_paged_rollout
-from .presets import sweet_271
+from .presets import sealed_248, load_sealed_prior
 from .probe_runner import compute_wo_channel_norms
 
 
@@ -24,7 +23,7 @@ def main() -> None:
     parser.add_argument("--limit", type=int, default=2)
     parser.add_argument("--max-new-tokens", type=int, default=32768)
     parser.add_argument("--kernel-backend", choices=("torch", "triton", "triton_split", "triton_graph"), default="torch")
-    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--output", type=Path, default=Path("results/aime_smoke.json"))
     args = parser.parse_args()
 
@@ -35,13 +34,9 @@ def main() -> None:
     ).cuda().eval()
     adapter.validate(model)
 
-    prior_file = Path(__file__).resolve().parents[1] / "artifacts" / "offline_head_prior.pt"
-    prior, _ = load_prior_artifact(prior_file)
-    if not isinstance(prior, torch.Tensor) or tuple(prior.shape) != (adapter.num_layers, adapter.num_kv_heads):
-        raise ValueError("Offline head prior does not match the selected model")
-
+    prior = load_sealed_prior()
     wo_norms = compute_wo_channel_norms(model)
-    quant_page, post_page, flags = make_online_policy_fns(sweet_271(), wo_norms, prior)
+    quant_page, post_page, flags = make_online_policy_fns(sealed_248(), wo_norms, prior, use_decode_q=False)
 
     problems = load_benchmark_problems(args.dataset)
     if args.ids:
@@ -68,7 +63,7 @@ def main() -> None:
             )[0]
         prediction, correct, valid_format = score_completion(problem, output["new_text"])
         record = {
-            "kernel_backend": args.kernel_backend,
+            "kernel_backend": args.kernel_backend, "policy": sealed_248().name,
             "dataset": args.dataset, "id": str(problem["id"]), "seed": args.seed,
             "gold": problem["gold"], "prediction": prediction,
             "correct": correct, "valid_format": valid_format,

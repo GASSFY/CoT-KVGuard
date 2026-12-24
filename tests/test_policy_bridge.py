@@ -9,7 +9,7 @@ from bench.efficiency.policy_bridge import (
     calibration_pages, levels_from_cache, prompt_abs_q, quantize_values,
 )
 from cot_kvguard.cot_kvguard import make_online_policy_fns, precompute_wo_sorted_blocks
-from cot_kvguard.presets import sweet_271
+from cot_kvguard.presets import sealed_248
 
 
 def check_bridge(device="cpu"):
@@ -31,7 +31,7 @@ def check_bridge(device="cpu"):
         v = torch.randn_like(k)
         levels = levels_from_cache(q0, k, prior, alpha)
         staged = quantize_values(v[:, :, 32:], norms, blocks)
-        cfg = replace(sweet_271(), k_target_bits=2.453125, normalize_channels=alpha)
+        cfg = replace(sealed_248(),  normalize_channels=alpha)
         quant, post, _ = make_online_policy_fns(cfg, norms, prior, use_decode_q=False)
         st = SimpleNamespace(extra={}, left_pad=0, prompt_len=prompt, prompt_abs_q=q0)
         cache = SimpleNamespace(layers=[SimpleNamespace(keys=x.unsqueeze(0)) for x in k])
@@ -55,4 +55,4 @@ def test_policy_bridge():
 if __name__ == "__main__":
     import sys
     check_bridge(sys.argv[1] if len(sys.argv)>1 else "cpu")
-    print("E01 calibration and V staging match rollout callbacks.")
+    print("2.48-bit calibration and V staging match rollout callbacks.")

@@ -1,4 +1,4 @@
-"""Two-stage packed cache with E01's page-aligned calibration boundary."""
+"""Two-stage packed cache with all-sealed 2.48-bit's page-aligned calibration boundary."""
 import numpy as np
 import torch
 from cot_kvguard.kernels.mixed_stream import MixedStream

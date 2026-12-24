@@ -1,4 +1,4 @@
-"""Paired weekend progress. Recompute without touching checkpoints."""
+"""Paired full-history and long-range control comparisons. Recompute without touching checkpoints."""
 import json
 from pathlib import Path
 import numpy as np
@@ -25,12 +25,13 @@ def main():
         e=load('aime60_round2/e01_248' if seed==0 else 'aime60_round4/e01_seed1')
         for path in ['absolute/abs','cross/sealed','cross/uniform']:
             if path=='cross/uniform' and not seed:continue
-            compare(f'{path} seed {seed} vs E01',load(f'freeze/{path}_seed{seed}'),e)
-        compare(f'half seed {seed} vs E01',load(f'freeze/partial/half_seed{seed}'),e)
+            compare(f'{path} seed {seed} vs long-range E01',load(f'freeze/{path}_seed{seed}'),e)
+        compare(f'half seed {seed} vs long-range E01',load(f'freeze/partial/half_seed{seed}'),e)
     for base in ['e01','mix']:
+        compare('Qwen sealed vs '+base,load('freeze/qwen_sealed/qwen_sealed_seed0'),load(f'freeze/cross/qwen_{base}_seed0'))
         compare('Qwen half vs '+base,load('freeze/partial/qwen_half_seed0'),load(f'freeze/cross/qwen_{base}_seed0'))
     for base in ['mix','abs']:
-        compare('Qwen E01 vs '+base,load('freeze/cross/qwen_e01_seed0'),load(f'freeze/cross/qwen_{base}_seed0'))
+        compare('Qwen long-range E01 vs '+base,load('freeze/cross/qwen_e01_seed0'),load(f'freeze/cross/qwen_{base}_seed0'))
     for path in [Path('results/precision_horizon.json'),root/'qwen_horizon.json']:
         v=list(json.loads(path.read_text())['traces'].values())
         print(path,len(v))

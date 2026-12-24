@@ -1,9 +1,10 @@
 """Batch-one full-model, greedy, fixed-length serving benchmark.
-Use refresh for page-calibrated E01. Mixed retains the old prompt-only control.
+Use refresh for page-calibrated all-sealed 2.48-bit. Mixed retains the old prompt-only control.
 Graph capture is warmed separately. Includes prompt processing, packing,
 position updates, new page seals, sampling and synchronized wall time.
 """
 import argparse
+import hashlib
 import gc
 import json
 import statistics
@@ -16,6 +17,7 @@ from cot_kvguard.cot_kvguard import build_k_level_map
 from cot_kvguard.kernels.mixed_stream import MixedStream
 from cot_kvguard.kernels.split_decode import split_decode
 from cot_kvguard.offline_prior import load_prior_artifact
+from cot_kvguard.presets import SEALED_PRIOR, LONG_RANGE_CONTROL, load_sealed_prior, sealed_248
 from cot_kvguard.probe_runner import compute_wo_channel_norms
 from eval.aime_round1 import save
 
@@ -181,7 +183,7 @@ class Runner:
             if self.capacity<self.refresh.boundary:
                 self.cache_bytes+=staging
                 del self.refresh.keys,self.refresh.q
-        return dict(staging_mib=staging/2**20,prefill_ms=(mid-start)*1000,decode_tps=self.decode/(end-mid),
+        return dict(request_ms=(end-start)*1000,staging_mib=staging/2**20,prefill_ms=(mid-start)*1000,decode_tps=self.decode/(end-mid),
                     request_tps=(self.decode+1)/(end-start),cache_mib=self.cache_bytes/2**20,
                     peak_mib=torch.cuda.max_memory_allocated()/2**20,last_token=self.token.item())
 
@@ -196,16 +198,25 @@ def main(args):
         model.config.num_hidden_layers=2
     model.cuda().eval()
     norms=compute_wo_channel_norms(model)
-    prior,_=load_prior_artifact('artifacts/offline_head_prior.pt')
-    prior=prior[:len(model.model.layers)]
+    prior=load_sealed_prior()
+    control=load_prior_artifact(LONG_RANGE_CONTROL)[0] if 'long_range' in args.modes else None
+    cfg=sealed_248()
+    digest=lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
     source=json.loads(Path("results/aime60_round1/bf16/aime2025_1.json").read_text())['completion']
     tokens=tok(source,add_special_tokens=False).input_ids
-    report=dict(chunk=args.chunk,model=name,layers=len(model.model.layers),gpu=torch.cuda.get_device_name(),
+    report=dict(policy=cfg.name,prior_sha256=digest(SEALED_PRIOR),
+                control_sha256=digest(LONG_RANGE_CONTROL) if control is not None else None,
+                source_sha256=hashlib.sha256(source.encode()).hexdigest(),
+                k_bits=cfg.k_target_bits,v_bits=2+0.125*cfg.v_int4_tiles,
+                chunk=args.chunk,model=name,layers=len(model.model.layers),gpu=torch.cuda.get_device_name(),
                 decode_steps=args.decode,calibration={'refresh':'tcal_refresh_512','mixed':'prompt_only'},alpha=args.alpha,mode='greedy fixed length, warm graph',rows=[])
     for length in args.context:
         prompt=torch.tensor([(tokens*(length//len(tokens)+2))[:length+32]],device='cuda')
         for mode in args.modes:
-            runner=Runner(model,norms,prior,mode,prompt,args.decode,args.chunk,args.alpha)
+            use_control=mode=='long_range'
+            weights=control if use_control else prior
+            runner=Runner(model,norms,weights[:len(model.model.layers)],'refresh' if use_control else mode,
+                          prompt,args.decode,args.chunk,args.alpha)
             ALL_ATTENTION_FUNCTIONS['stream_bench']=runner.attend
             model.config._attn_implementation='stream_bench'
             runner.warm()
@@ -214,6 +225,11 @@ def main(args):
                       medians={k:statistics.median(r[k] for r in rows) for k in rows[0] if k!='last_token'})
             assert len(set(r['last_token'] for r in rows))==1
             print(item['context'],mode,item['medians'],flush=True)
+            if runner.refresh and hasattr(runner.refresh,'levels'):
+                bits=2 << runner.refresh.levels
+                assert bits.mean()==cfg.k_target_bits
+                item.update(prior_kind='long_range' if use_control else 'all_sealed',
+                            max_layer_bits=int(bits.sum((1,2)).max()),measured_k_bits=float(bits.mean()))
             report['rows'].append(item)
             save(Path(args.output),report)
             ALL_ATTENTION_FUNCTIONS['stream_bench']=None
@@ -223,13 +239,14 @@ def main(args):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
-    parser.add_argument("--modes",nargs="+",choices=["bf16","bf16_128","mixed","refresh"],default=["bf16","mixed"])
+    parser.add_argument("--modes",nargs="+",choices=["bf16","bf16_128","mixed","refresh","long_range"],default=["bf16","bf16_128","refresh"])
     parser.add_argument("--alpha",type=float,choices=(0.,0.5,1.),default=1.)
     parser.add_argument("--chunk",type=int,default=4,choices=(1,2,4))
     parser.add_argument('--context',type=int,nargs='+',default=[2048,8192,16384,32768])
     parser.add_argument('--decode',type=int,default=256)
     parser.add_argument('--repeats',type=int,default=3)
     parser.add_argument('--smoke',action='store_true')
-    parser.add_argument('--output',default='results/freeze/stream.json')
+    parser.add_argument('--output',default='results/system/sealed_248/stream.json')
+    args = parser.parse_args()
     with torch.cuda.stream(torch.cuda.Stream()):
-        main(parser.parse_args())
+        main(args)

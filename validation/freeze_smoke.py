@@ -6,10 +6,10 @@ from transformers import AutoTokenizer,AutoModelForCausalLM
 from cot_kvguard.bench_datasets import format_problem_prompt
 from cot_kvguard.online_paged_quant import run_batched_paged_rollout
 from eval.aime_mix248 import make_mix248
-from cot_kvguard.presets import sweet_271
+from cot_kvguard.presets import sealed_248
 from cot_kvguard.cot_kvguard import make_online_policy_fns
 from cot_kvguard.probe_runner import compute_wo_channel_norms
-from cot_kvguard.offline_prior import load_prior_artifact
+from cot_kvguard.presets import load_sealed_prior, QWEN_SEALED_PRIOR
 from dataclasses import replace
 
 @torch.inference_mode()
@@ -20,16 +20,16 @@ def main():
     model.model.layers=model.model.layers[:2]
     model.config.num_hidden_layers=2
     model.cuda().eval()
-    prior,_=load_prior_artifact('results/freeze/qwen_prior.pt')
+    prior=load_sealed_prior(QWEN_SEALED_PRIOR)
     norms=compute_wo_channel_norms(model)
     item=json.loads(Path('results/aime60_round1/manifest.json').read_text())[0]
     ids=tok(format_problem_prompt(item,tok)[1],return_tensors='pt').input_ids[0]
     tok.eos_token_id=None
-    for m in ['mix','e01','absolute']:
+    for m in ['mix','sealed','absolute']:
         if m=='mix':
             pre,post,flags=make_mix248()
         else:
-            cfg=replace(sweet_271(),k_target_bits=2.453125,normalize_channels=m=='e01')
+            cfg=replace(sealed_248(),normalize_channels=m=='sealed')
             pre,post,flags=make_online_policy_fns(cfg,norms,prior[:2],use_decode_q=False)
         y=run_batched_paged_rollout(model,tok,[ids],[len(ids)],max_total_new_tokens=[660],
               prefix_quant_fn=pre,suffix_quant_fn=pre,post_page_fn=post,sink=32,page_size=128,

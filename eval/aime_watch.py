@@ -25,13 +25,8 @@ def main():
             fcntl.flock(dependency, fcntl.LOCK_EX)
             if json.loads((previous / "status.json").read_text()).get("state") != "complete":
                 raise RuntimeError("Ours-K stopped without completing")
-    start = ROOT / "start.json"
-    if not start.exists():
-        save(start, dict(epoch=time.time(), local=time.strftime("%F %T %Z")))
-    deadline = json.loads(start.read_text())["epoch"] + 36000
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["HF_DATASETS_OFFLINE"] = "1"
-    checkpoint = ROOT / "at_10h.json"
     status = ROOT / "status.json"
     for method in METHODS:
         for attempt in range(1, 5):
@@ -48,9 +43,6 @@ def main():
                     age = now - max(began, file.stat().st_mtime)
                     save(status, dict(time=time.strftime("%F %T %Z"), worker=proc.pid,
                                       method=method, attempt=attempt, idle_seconds=round(age)))
-                    if now >= deadline and not checkpoint.exists():
-                        save(checkpoint, summarize())
-                        log("10h snapshot saved")
                     if age > 600:
                         log("no log progress for 600s, restarting", proc.pid)
                         proc.terminate()
@@ -72,8 +64,6 @@ def main():
     report = summarize()
     state = "complete" if all(report[m]["n"]==60 for m in METHODS) else "incomplete"
     save(status, dict(time=time.strftime("%F %T %Z"), state=state))
-    if not checkpoint.exists():
-        save(checkpoint, report)
     log(state, report)
     if state != "complete":
         sys.exit(1)

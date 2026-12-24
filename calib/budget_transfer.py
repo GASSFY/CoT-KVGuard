@@ -3,19 +3,16 @@ from pathlib import Path
 import torch
 
 from cot_kvguard.cot_kvguard import build_k_level_map
-from cot_kvguard.offline_prior import load_prior_artifact
+from cot_kvguard.presets import load_sealed_prior
 from eval.aime_round1 import save
 
-ROOT = Path("results/aime60_round4")
+ROOT = Path("results/system/sealed_248")
 
 
 def main():
     packs = torch.load("../KV-try/results/effectiveness/ref_packs_24.pt", mmap=True,
                        map_location="cpu", weights_only=False)
-    mass,_ = load_prior_artifact("artifacts/offline_head_prior.pt")
-    perm,_ = load_prior_artifact(ROOT/"permuted.pt")
-    priors = {"flat": torch.ones_like(mass), "perm":perm, "mass":mass,
-              "layer":mass.mean(1,keepdim=True).expand_as(mass)}
+    mass = load_sealed_prior()
     report = {}
     draws = []
     rng = torch.Generator().manual_seed(18122026)
@@ -28,6 +25,8 @@ def main():
                     break
             rows.append(layer[idx])
         draws.append(torch.stack(rows))
+    priors = {"flat": torch.ones_like(mass), "perm":draws[0], "sealed":mass,
+              "layer":mass.mean(1,keepdim=True).expand_as(mass)}
     null = []
     for r in packs:
         if "aime" in r["trace_id"].lower():

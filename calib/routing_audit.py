@@ -7,6 +7,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from calib.aime_distortion import capture
 from cot_kvguard.cot_kvguard import build_k_level_map, quantize_k_by_level_map
+from cot_kvguard.presets import load_sealed_prior
 from cot_kvguard.offline_prior import load_calibration_traces, load_prior_artifact
 from eval.aime_round1 import save
 
@@ -86,7 +87,7 @@ def main(controls=False, ranking=False, replicate=False):
     perm,_ = load_prior_artifact(ROOT/"permuted.pt")
     dist,_ = load_prior_artifact("artifacts/dist_e01.pt")
     flat = torch.ones_like(prior)
-    conditions = {"flat":flat, "mass":prior, "permuted":perm,
+    conditions = {"sealed":load_sealed_prior(), "flat":flat, "mass":prior, "permuted":perm,
                   "layer_mean":prior.mean(1,keepdim=True).expand_as(prior),
                   "dist":dist, "flat_highK":flat, "mass_highK":prior}
     old = json.loads(Path("results/aime60_round3/dist_validation.json").read_text())
@@ -98,6 +99,7 @@ def main(controls=False, ranking=False, replicate=False):
                                                 attn_implementation="sdpa").eval()
     out = {"metrics":["total","routing","within_far","within_rest"],"traces":{}}
     if ranking:
+        # Reproduce the original long-range ranking controls without relabeling them.
         conditions = {"mass":prior}
     train = []
     for r in load_calibration_traces(dict(cfg["dataset"],seed=0,num_samples=128)):

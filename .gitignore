@@ -8,19 +8,22 @@ build/
 dist/
 .venv/
 env/
+
+# Generated results and model artifacts
 results/
 *.log
 *.tmp
 *.pt
 !artifacts/offline_head_prior.pt
+
+# Local writing, editor settings and one-off status snapshots
 .vscode/
-tests/**/__pycache__/
-tests/**/.pytest_cache/
-tests/rpkv/results/
-tests/fused_mixed/results/
-!tests/rpkv/artifacts/*.pt
-!tests/fused_mixed/artifacts/*.pt
-!artifacts/prior_sample_counts/*.pt
-career/*
-.trae/*
-paper/*
+.trae/
+career/
+paper/
+/scripts/freeze_status.sh
+.idea/
+.DS_Store
+.ipynb_checkpoints/
+.env
+.env.local

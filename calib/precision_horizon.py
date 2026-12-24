@@ -11,6 +11,7 @@ def layouts(stats,prior,sealed):
     raw=q*r
     def layout(m):
         return build_k_level_map(q,r,kh_mode="offline_prior",offline_head_prior=m,target_k_bits=2.453125)
+    # Historical shifts permute the long-range E01 layout. Keep sealed separate.
     e=layout(prior)
     w=.3+.7*(prior[...,None]/(prior.mean()+1e-8)).sqrt()
     out=dict(e01=e,flat=layout(torch.ones_like(prior)),sealed=layout(sealed),

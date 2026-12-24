@@ -274,45 +274,6 @@ def load_benchmark_problems(dataset_name: str, limit: int | None = None) -> list
     return problems
 
 
-MATH_DEV128_PATH = Path(__file__).resolve().parents[1] / "data" / "math_dev128.jsonl"
-MATH_DEV128_META_PATH = MATH_DEV128_PATH.with_name("math_dev128_meta.json")
-MATH_DEV_SUBSETS = {
-    "dev32": 0,
-    "dev64": 1,
-    "dev128": 3,
-}
-
-
-def load_math_dev128(subset: str = "dev128", manifest: Path | None = None) -> list[dict]:
-    """Load the frozen MATH-Dev128 manifest. `subset` is `dev32`, `dev64`, or `dev128`."""
-    if subset not in MATH_DEV_SUBSETS:
-        raise ValueError(f"Unknown MATH-Dev subset {subset}")
-    path = Path(manifest) if manifest is not None else MATH_DEV128_PATH
-    max_rank = MATH_DEV_SUBSETS[subset]
-    problems = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if not line.strip():
-            continue
-        row = json.loads(line)
-        if int(row["nest_rank"]) > max_rank:
-            continue
-        problems.append(
-            {
-                "id": str(row["id"]),
-                "prompt": str(row["problem"]),
-                "gold": str(row["gold"]),
-                "task": "math",
-                "dataset": "math_dev128",
-                "subject": row["subject"],
-                "level": int(row["level"]),
-                "nest_rank": int(row["nest_rank"]),
-                "item_seed": int(row["item_seed"]),
-                "source_index": int(row["source_index"]),
-            }
-        )
-    return problems
-
-
 def format_problem_prompt(problem: dict, tokenizer=None) -> tuple[str, str]:
     """Return `(user_content_with_suffix, chat_templated_prompt)`."""
     task = problem.get("task", "math")

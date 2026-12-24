@@ -1,6 +1,7 @@
-"""Batch-one E01 tcal_refresh policy for the packed serving benchmark."""
+"""Batch-one all-sealed 2.48-bit tcal_refresh policy for the packed serving benchmark."""
 import torch
 from cot_kvguard.cot_kvguard import build_k_level_map
+from cot_kvguard.presets import sealed_248
 from cot_kvguard.quant_ops import fake_quant_last_dim
 
 
@@ -31,8 +32,8 @@ def levels_from_cache(q_abs, keys, prior, alpha=1.0):
         for page in ranges.unbind(2):
             kr.add_(page)
     return build_k_level_map(q_abs, kr / pages, kh_mode="offline_prior",
-                             offline_head_prior=prior, target_k_bits=2.453125,
-                             k_int8_frac=0.02, normalize_channels=alpha)
+                             offline_head_prior=prior, target_k_bits=sealed_248().k_target_bits,
+                             k_int8_frac=sealed_248().k_int8_frac, normalize_channels=alpha)
 
 
 def quantize_values(v, norms, blocks):

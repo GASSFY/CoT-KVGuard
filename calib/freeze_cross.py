@@ -8,7 +8,7 @@ from calib.routing_audit import load_calibration_traces,save
 from cot_kvguard.probe_runner import _rotary_fn_for_model
 
 @torch.inference_mode()
-def main():
+def main(sealed_only=False):
     cfg=json.loads(Path('configs/offline_head_prior.json').read_text())
     name='deepseek-ai/DeepSeek-R1-Distill-Qwen-7B'
     tok=AutoTokenizer.from_pretrained(name)
@@ -20,7 +20,7 @@ def main():
     train=[]
     for rec in load_calibration_traces(dict(cfg['dataset'],seed=0,num_samples=128)):
         id_=rec['id']
-        if id_ not in prior_ids and id_ not in target:continue
+        if id_ not in prior_ids and (sealed_only or id_ not in target):continue
         p=tok.apply_chat_template([{'role':'user','content':rec['prompt']}],tokenize=False,add_generation_prompt=True)
         p=tok(p,add_special_tokens=False).input_ids
         ids=(p+tok(rec['response'],add_special_tokens=False,truncation=True,max_length=8192).input_ids)[:8192]
@@ -65,6 +65,22 @@ def main():
         out['rotated']=vals[5:].mean(0).tolist()
         report['traces'][id_]=out
         save(Path('results/freeze/qwen_horizon.json'),report)
+    if sealed_only:
+        assert len(train)==2
+        prior,sealed=torch.stack(train).mean(0).unbind(-1)
+        root=Path("results/freeze")
+        original=torch.load(root/"qwen_prior.pt",map_location="cpu",weights_only=True)
+        assert original["metadata"]["trace_ids"]==prior_ids
+        torch.testing.assert_close(prior,original["head_prior"].cpu(),atol=1e-5,rtol=1e-4)
+        assert sealed.shape==(28,4) and torch.isfinite(sealed).all() and sealed.min()>=0 and sealed.max()<=1.00001
+        temp=root/"qwen_sealed.tmp"
+        torch.save(dict(head_prior=sealed.contiguous(),metadata=dict(model=name,trace_ids=prior_ids,kind="all_sealed")),temp)
+        temp.replace(root/"qwen_sealed.pt")
+        return
     assert len(report['traces'])+len(report['excluded'])==12 and report['traces']
     torch.save(dict(head_prior=prior,metadata=dict(model=name,trace_ids=prior_ids)), 'results/freeze/qwen_prior.pt')
-if __name__=='__main__':main()
+if __name__=='__main__':
+    import argparse
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--sealed-only",action="store_true")
+    main(parser.parse_args().sealed_only)

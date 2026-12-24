@@ -6,7 +6,7 @@ import torch
 from bench.efficiency.refresh_stream import RefreshCache
 from bench.efficiency.policy_bridge import prompt_abs_q
 from cot_kvguard.cot_kvguard import make_online_policy_fns
-from cot_kvguard.presets import sweet_271
+from cot_kvguard.presets import sealed_248
 
 
 @torch.inference_mode()
@@ -20,7 +20,7 @@ def check(start, h, g, alpha):
     k,v = [rand(n,h,cache.boundary+257,128) for _ in range(2)]
     for i in range(n):
         cache.prefill(i,q[i:i+1],k[i,:,:start],v[i,:,:start])
-    cfg = replace(sweet_271(),k_target_bits=2.453125,normalize_channels=alpha)
+    cfg = replace(sealed_248(),normalize_channels=alpha)
     quant,post,_ = make_online_policy_fns(cfg,norms,prior,use_decode_q=False)
     state = SimpleNamespace(extra={},prompt_len=start,left_pad=0,
         prompt_abs_q=torch.stack([prompt_abs_q(x[None],h) for x in q]))
